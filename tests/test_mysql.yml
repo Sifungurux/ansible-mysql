@@ -1,0 +1,121 @@
+---
+# Verify ansible-mysql role applied correctly.
+# Run after the role has been applied:
+#   ansible-playbook -i <inventory> tests/test_mysql.yml
+- name: Verify MySQL installation
+  hosts: all
+  become: yes
+  tasks:
+
+    # --- Service ---
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert MySQL service is running and enabled
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services[mysql_service + '.service'] is defined
+          - ansible_facts.services[mysql_service + '.service'].state == 'running'
+          - ansible_facts.services[mysql_service + '.service'].status == 'enabled'
+        fail_msg: "MySQL service '{{ mysql_service }}' is not running or not enabled"
+
+    # --- Connectivity ---
+
+    - name: Assert MySQL is listening on configured port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ mysql_port }}"
+        timeout: 5
+        state: started
+        msg: "MySQL is not listening on port {{ mysql_port }}"
+
+    - name: Assert root can connect with configured password
+      ansible.builtin.command: >
+        mysql --user=root --password={{ mysql_root_db_pass }}
+        --batch --skip-column-names
+        --execute="SELECT 1"
+      changed_when: false
+      register: root_connect
+      failed_when: root_connect.rc != 0
+
+    # --- Databases ---
+
+    - name: Check configured databases exist
+      ansible.builtin.command: >
+        mysql --user=root --password={{ mysql_root_db_pass }}
+        --batch --skip-column-names
+        --execute="SELECT COUNT(*) FROM information_schema.schemata
+                   WHERE schema_name='{{ item.name }}'"
+      changed_when: false
+      register: db_exists
+      loop: "{{ mysql_db }}"
+      when: mysql_db | lower != 'none'
+
+    - name: Assert configured databases exist
+      ansible.builtin.assert:
+        that: item.stdout | trim == '1'
+        fail_msg: "Database '{{ item.item.name }}' does not exist"
+      loop: "{{ db_exists.results }}"
+      when: mysql_db | lower != 'none'
+
+    # --- Users ---
+
+    - name: Check configured users exist
+      ansible.builtin.command: >
+        mysql --user=root --password={{ mysql_root_db_pass }}
+        --batch --skip-column-names
+        --execute="SELECT COUNT(*) FROM mysql.user
+                   WHERE user='{{ item.name }}'"
+      changed_when: false
+      register: user_exists
+      loop: "{{ mysql_users }}"
+      when: mysql_users | lower != 'none'
+
+    - name: Assert configured users exist
+      ansible.builtin.assert:
+        that: item.stdout | trim | int >= 1
+        fail_msg: "MySQL user '{{ item.item.name }}' does not exist"
+      loop: "{{ user_exists.results }}"
+      when: mysql_users | lower != 'none'
+
+    # --- Hardening ---
+
+    - name: Check for anonymous users
+      ansible.builtin.command: >
+        mysql --user=root --password={{ mysql_root_db_pass }}
+        --batch --skip-column-names
+        --execute="SELECT COUNT(*) FROM mysql.user WHERE user=''"
+      changed_when: false
+      register: anon_users
+
+    - name: Assert no anonymous users exist
+      ansible.builtin.assert:
+        that: anon_users.stdout | trim == '0'
+        fail_msg: "Anonymous MySQL users found — hardening incomplete"
+
+    - name: Check test database is absent
+      ansible.builtin.command: >
+        mysql --user=root --password={{ mysql_root_db_pass }}
+        --batch --skip-column-names
+        --execute="SELECT COUNT(*) FROM information_schema.schemata
+                   WHERE schema_name='test'"
+      changed_when: false
+      register: test_db
+
+    - name: Assert test database is absent
+      ansible.builtin.assert:
+        that: test_db.stdout | trim == '0'
+        fail_msg: "Test database still exists — hardening incomplete"
+
+    # --- Config ---
+
+    - name: Check my.cnf is deployed
+      ansible.builtin.stat:
+        path: "{{ mysql_conf_dir }}/my.cnf"
+      register: mycnf
+
+    - name: Assert my.cnf exists
+      ansible.builtin.assert:
+        that: mycnf.stat.exists
+        fail_msg: "my.cnf not found at {{ mysql_conf_dir }}/my.cnf"
