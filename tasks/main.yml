@@ -12,7 +12,7 @@
   ansible.builtin.apt:
     name: "{{ mysql_pkgs }}"
     state: present
-    update_cache: yes
+    update_cache: true
   environment: "{{ env }}"
   when: ansible_os_family == 'Debian'
 
@@ -20,28 +20,31 @@
   ansible.builtin.template:
     src: "my.cnf.{{ ansible_os_family }}.j2"
     dest: "{{ mysql_conf_dir }}/my.cnf"
+    mode: "0644"
   notify:
-    - restart mysql
+    - Restart mysql
 
 - name: Create the directory /etc/mysql/conf.d
   ansible.builtin.file:
     path: /etc/mysql/conf.d
     state: directory
+    mode: "0755"
   notify:
-    - restart mysql
+    - Restart mysql
 
 - name: Deploy mysql config to conf.d
   ansible.builtin.template:
     src: mysql.cnf.j2
     dest: /etc/mysql/conf.d/mysql.cnf
+    mode: "0644"
   notify:
-    - restart mysql
+    - Restart mysql
 
 - name: Start the mysql services
   ansible.builtin.service:
     name: "{{ mysql_service }}"
     state: started
-    enabled: yes
+    enabled: true
 
 - name: Reset expired root password before any MySQL operations
   ansible.builtin.shell: >
